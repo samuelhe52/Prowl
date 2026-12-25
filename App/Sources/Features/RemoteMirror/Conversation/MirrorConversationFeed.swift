@@ -4,7 +4,8 @@ import Foundation
 nonisolated final class MirrorTranscriptPipeline: @unchecked Sendable {
   struct Ingest: Sendable {
     var events: [MirrorConversationEvent]
-    /// The events belong to a new log segment: the file was replaced, truncated or lost.
+    /// The events belong to a new log segment: the file was replaced, truncated or lost, or
+    /// the agent cleared the conversation in it.
     var resetsSegment: Bool
   }
 
@@ -27,9 +28,9 @@ nonisolated final class MirrorTranscriptPipeline: @unchecked Sendable {
       if let head { events += bootstrap(head) }
       if startsMidRecord { reader.discardPartialFirstLine() }
       events += decode(reader.append(data))
-      return Ingest(events: events, resetsSegment: false)
+      return Self.currentSegment(events)
     case .appended(let data):
-      return Ingest(events: decode(reader.append(data)), resetsSegment: false)
+      return Self.currentSegment(decode(reader.append(data)))
     case .rotated:
       restart()
       let changed = MirrorConversationEvent(
@@ -40,6 +41,15 @@ nonisolated final class MirrorTranscriptPipeline: @unchecked Sendable {
         .sessionPending, .session(.init(reason: .uncertain)), at: Date(), source: .host)
       return Ingest(events: [pending], resetsSegment: true)
     }
+  }
+
+  /// An agent can clear the conversation without a new file (Oh My Pi's `/clear`). What came
+  /// before the last clear belongs to an older segment.
+  private static func currentSegment(_ events: [MirrorConversationEvent]) -> Ingest {
+    guard let start = events.lastIndex(where: { $0.kind == .sessionChanged }) else {
+      return Ingest(events: events, resetsSegment: false)
+    }
+    return Ingest(events: Array(events[start...]), resetsSegment: true)
   }
 
   private func restart() {

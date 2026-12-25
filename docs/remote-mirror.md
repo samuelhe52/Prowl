@@ -337,15 +337,16 @@ The app sends the commands of this connection one at a time: a Host accepts one 
 progress for each connection. After a command timed out, the app opens the connection again
 before it sends the next one.
 
-A Claude Code or Codex session started with a first message opens in **Chat** at once: your
-message shows as the first bubble, with a playful line under it while the agent starts. The
-real conversation replaces it when the Host finds the agent's transcript, usually within a
-few seconds. If that takes more than 10 seconds, the pane shows the terminal instead (for
-example when the agent waits on a startup dialog). **Terminal** in the toolbar leaves the
-wait at any time. A Claude Code or Codex session started without a first message also opens
-in **Chat**: when the Host detects the agent, usually within a few seconds, Chat asks for the
-first message. A startup dialog of the agent (for example, trust for the folder) shows its
-choices above the composer. The agent writes its transcript after the first message, and the
+A Claude Code, Codex or Oh My Pi session started with a first message opens in **Chat** at
+once: your message shows as the first bubble, with a playful line under it while the agent
+starts. The real conversation replaces it when the Host finds the agent's transcript,
+usually within a few seconds. If that takes more than 10 seconds, the pane shows the
+terminal instead (for example when the agent waits on a startup dialog). **Terminal** in
+the toolbar leaves the wait at any time. Without a first message, a session of these
+agents also opens in **Chat**: when the Host detects the agent, usually within a few
+seconds, Chat asks for the first message. A startup dialog of the agent (for example,
+trust for the folder) shows its choices above the composer; for Oh My Pi, answer it in
+**Terminal**. The agent writes its transcript after the first message, and the
 conversation shows it. Other agents open on the terminal.
 
 Every Send first reads public `list`. A detected Agent uses structured `agentsInput`
@@ -474,7 +475,7 @@ The add changes nothing on screen: no selection, focus or window change.
 ## Conversation view
 
 A Host advertising `conversation-v1` can serve a pane as the agent's conversation instead
-of its screen: the Host reads the agent's own transcript (Claude Code and Codex today),
+of its screen: the Host reads the agent's own transcript (Claude Code, Codex and Oh My Pi today),
 its hooks and its OSC 7501 status, and sends normalized events (turns, messages, tool
 cards with bounded output and diffs, prompts, status, session changes). The pane list
 marks each pane `available`, `pending` (agent known, transcript not yet resolved) or
@@ -485,6 +486,9 @@ text arrives when a message completes; `working` comes from the agent's status. 
 without trusted hooks reports tools only when they finish and no approval content. See
 [wire contract](remote-mirror-wire.md#conversation-stream-conversation-v1) and
 docs-ai 087.
+
+A new Oh My Pi pane stays `pending` until its first message, because before that no transcript
+is known to belong to it. Answer its questions and approvals in **Terminal**.
 
 The iOS client renders the stream as a chat: your messages in bubbles on the right (long
 ones fold after twelve lines), the agent's Markdown as text (headings, lists, quotes, code

@@ -126,6 +126,28 @@ struct MirrorConversationFeedTests {
     feed.stop()
   }
 
+  @Test func aClearInsideOneTranscriptStartsANewSegment() async throws {
+    func user(_ text: String) -> String {
+      #"{"type":"message","id":"\#(text)","message":{"role":"user","content":"\#(text)"}}"#
+    }
+    let clear = #"{"type":"reset_boundary","id":"r","parentId":null}"#
+    let url = try temporaryFile([#"{"type":"session","id":"s1","cwd":"/repo"}"#, user("old"), clear, user("one")])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let feed = makeFeed()
+    feed.observe(PaneAgentState(detectedAgent: .omp, state: .idle))
+    feed.follow(.init(url: url, agent: .omp))
+    await waitUntil { feed.log.events.contains { $0.kind == .userMessage } }
+    #expect(
+      feed.log.events.map(\.kind) == [.sessionChanged, .sessionStarted, .turnStarted, .userMessage, .agentStatus])
+    #expect(feed.log.currentSession?.id == "s1")
+    let oldLatest = feed.log.latestSequence
+    try appendLine(clear, to: url)
+    await waitUntil { feed.log.latestSequence > oldLatest }
+    #expect(feed.log.events.map(\.kind) == [.sessionChanged, .sessionStarted, .agentStatus])
+    #expect(feed.log.snapshot(since: 1).gap)
+    feed.stop()
+  }
+
   @Test func boundedCodexReplayStillAnnouncesTheSession() async throws {
     var lines = [codexMeta("thread-7")]
     lines += (1...40).map { codexMessage("message \($0)") }
