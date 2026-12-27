@@ -138,6 +138,8 @@ struct PaneView: View {
       case .screen:
         if startsInChat {
           MirrorChatStartingView(kickoff: kickoff)
+        } else if session.usesVT && !session.showsHistory {
+          TerminalPane(session: session) { userChoseMode = true }
         } else {
           ScreenView(session: session, showsControls: !compactWhileComposing)
             .scrollEdgeEffectHidden(showsKeyBar, for: .bottom)
@@ -172,37 +174,39 @@ struct PaneView: View {
     // The reader normally fades under the composer. With terminal keys, the bar draws its
     // own edge so scrolling the key row cannot move the boundary above it.
     .safeAreaBar(edge: .bottom, spacing: 0) {
-      VStack(spacing: 8) {
-        if session.status == .live, session.supportsPromptRespond, let prompt = openPrompt,
-          !(prompt.choices ?? []).isEmpty
-        {
-          // At most half the pane, so the reader keeps the context of the question.
-          MirrorPromptPanel(
-            prompt: prompt, answer: session.promptAnswer, maxHeight: paneHeight > 0 ? paneHeight / 2 : .infinity
-          ) { choice, toggles in
-            session.answerPrompt(prompt.id, choice: choice, toggles: toggles)
+      if !session.usesVT || session.showsHistory || startsInChat {
+        VStack(spacing: 8) {
+          if session.status == .live, session.supportsPromptRespond, let prompt = openPrompt,
+            !(prompt.choices ?? []).isEmpty
+          {
+            // At most half the pane, so the reader keeps the context of the question.
+            MirrorPromptPanel(
+              prompt: prompt, answer: session.promptAnswer, maxHeight: paneHeight > 0 ? paneHeight / 2 : .infinity
+            ) { choice, toggles in
+              session.answerPrompt(prompt.id, choice: choice, toggles: toggles)
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+          } else if state == .blocked, session.status == .live {
+            MirrorBlockedStrip(
+              kind: session.conversation.status?.kind, answersWithKeys: session.keysAvailable,
+              showTerminal: terminalAnswer)
           }
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-        } else if state == .blocked, session.status == .live {
-          MirrorBlockedStrip(
-            kind: session.conversation.status?.kind, answersWithKeys: session.keysAvailable,
-            showTerminal: terminalAnswer)
+          if showsKeyBar {
+            MirrorKeyBar(session: session)
+          }
+          ComposerBar(session: session, isEditing: $isComposing)
         }
-        if showsKeyBar {
-          MirrorKeyBar(session: session)
-        }
-        ComposerBar(session: session, isEditing: $isComposing)
-      }
-      .animation(.snappy, value: openPrompt?.id)
-      .frame(maxWidth: barWidth)
-      .padding(.horizontal, 12)
-      .padding(.bottom, 6)
-      .padding(.top, showsKeyBar ? 4 : 0)
-      .frame(maxWidth: .infinity)
-      .background {
-        if showsKeyBar {
-          Rectangle().fill(.background).ignoresSafeArea(edges: .bottom)
-            .overlay(alignment: .top) { Divider() }
+        .animation(.snappy, value: openPrompt?.id)
+        .frame(maxWidth: barWidth)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .padding(.top, showsKeyBar ? 4 : 0)
+        .frame(maxWidth: .infinity)
+        .background {
+          if showsKeyBar {
+            Rectangle().fill(.background).ignoresSafeArea(edges: .bottom)
+              .overlay(alignment: .top) { Divider() }
+          }
         }
       }
     }
@@ -311,6 +315,18 @@ struct PaneView: View {
   private var menu: some View {
     Menu {
       if session.mode == .screen {
+        if session.supportsVT && session.supportsReader && !session.showsHistory {
+          Button(
+            session.usesVT ? "Text Reader" : "Interactive Terminal",
+            systemImage: session.usesVT ? "text.alignleft" : "apple.terminal"
+          ) {
+            userChoseMode = true
+            isComposing = false
+            session.toggleReader()
+          }
+          .disabled(session.status != .live)
+          .help("Switch between the terminal grid and the text reader with its composer")
+        }
         Button(session.showsHistory ? "Live Output" : "History", systemImage: "clock.arrow.circlepath") {
           if session.showsHistory {
             session.showsHistory = false

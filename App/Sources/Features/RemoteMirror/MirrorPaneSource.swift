@@ -3,6 +3,8 @@ import Foundation
 @MainActor
 protocol MirrorPaneSource {
   func panes() -> [MirrorPaneDescriptor]
+  var supportsTerminalSize: Bool { get }
+  func setTerminalSize(_ grid: MirrorGrid?, in pane: UUID) throws
   var supportsStyledScrollback: Bool { get }
   func snapshot(_ id: UUID, styledScrollback: Bool) throws -> MirrorFrame
   func snapshot(_ id: UUID) throws -> MirrorFrame
@@ -39,6 +41,10 @@ struct MirrorTextSnapshot {
 }
 
 extension MirrorPaneSource {
+  var supportsTerminalSize: Bool { false }
+  func setTerminalSize(_ grid: MirrorGrid?, in pane: UUID) throws {
+    throw MirrorProtocolError.invalidMessage
+  }
   var supportsStyledScrollback: Bool { false }
   func snapshot(_ id: UUID, styledScrollback: Bool) throws -> MirrorFrame { try snapshot(id) }
   func textSnapshot(_ id: UUID) throws -> MirrorTextSnapshot { .init(text: try activeText(id)) }

@@ -135,8 +135,10 @@ final class GhosttySurfaceScrollView: NSView {
   override func layout() {
     super.layout()
     ensureSurfaceAttached()
-    let effectiveSize = pinnedSize ?? bounds.size
-    scrollView.frame = CGRect(origin: .zero, size: effectiveSize)
+    let outer = pinnedSize ?? bounds.size
+    let effectiveSize = surfaceView.remoteViewportSize(in: outer)
+    let top = isFlipped ? 0 : outer.height - effectiveSize.height
+    scrollView.frame = CGRect(origin: CGPoint(x: 0, y: top), size: effectiveSize)
     surfaceView.frame.size = effectiveSize
     documentView.frame.size.width = effectiveSize.width
     synchronizeScrollView()

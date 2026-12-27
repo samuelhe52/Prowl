@@ -44,6 +44,11 @@ struct MirrorDeviceRow: View {
           Text(pane.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             .help(pane.title + "\n" + pane.directory)
             .accessibilityLabel("Mirroring \(pane.title)")
+          if let grid = host.controlledGrids[pane.id] {
+            Text("Controls size · \(grid.columns) × \(grid.rows)")
+              .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+              .help("Disconnect to restore this Mac’s terminal size")
+          }
           Spacer(minLength: 4)
           Button {
             guard let subscriptionID = host.subscriptionID(for: pane.id, deviceID: device.id) else { return }

@@ -81,8 +81,9 @@ nonisolated enum MirrorMessage: Codable, Sendable {
     var platform: String?
   }
   enum Kind: String, Codable {
+    case terminalSize, terminalSizeResult
     case challenge, authenticate, pair, paired, authenticated, list, panes, subscribe, subscribed,
-      frame, textFrame, acknowledge, input, history, historyPage, failure, ping, pong, ended,
+      frame, viewport, textFrame, acknowledge, input, history, historyPage, failure, ping, pong, ended,
       refresh, command, commandResult, commandReceipt, scroll, scrollResult, scrollState,
       conversationSnapshot, conversationEvents, screenPrompt, pushRegister, pushUnregister, pushStatus, compress
   }
@@ -100,6 +101,7 @@ nonisolated enum MirrorMessage: Codable, Sendable {
     var paneID: UUID
     var representation: Representation
     var intent: Intent
+    var includeViewportText: Bool?
     var includeScrollState: Bool?
     /// `conversation-v1`: the last sequence this client holds; the snapshot resumes after it.
     var since: UInt64?
@@ -111,6 +113,12 @@ nonisolated enum MirrorMessage: Codable, Sendable {
     var paneID: UUID
     var subscriptionID: UUID
     var hostRunID: UUID
+  }
+  case viewport(ViewportPayload)
+  struct ViewportPayload: Codable, Sendable {
+    let text: String?
+    let sequence: UInt64
+    let subscriptionID: UUID
   }
   case frame(FramePayload)
   struct FramePayload: Codable, Sendable {
@@ -158,6 +166,8 @@ nonisolated enum MirrorMessage: Codable, Sendable {
     var sequence: UInt64
     var subscriptionID: UUID
   }
+  case terminalSize(MirrorTerminalSize)
+  case terminalSizeResult(MirrorTerminalSizeResult)
   case input(InputPayload)
   struct InputPayload: Codable, Sendable {
     var bytes: Data
@@ -249,9 +259,12 @@ nonisolated enum MirrorMessage: Codable, Sendable {
     case .panes: .panes
     case .subscribe: .subscribe
     case .subscribed: .subscribed
+    case .viewport: .viewport
     case .frame: .frame
     case .textFrame: .textFrame
     case .acknowledge: .acknowledge
+    case .terminalSize: .terminalSize
+    case .terminalSizeResult: .terminalSizeResult
     case .input: .input
     case .history: .history
     case .historyPage: .historyPage
@@ -322,9 +335,12 @@ nonisolated enum MirrorMessage: Codable, Sendable {
   var subscriptionID: UUID? {
     switch self {
     case .subscribed(let payload): payload.subscriptionID
+    case .viewport(let payload): payload.subscriptionID
     case .frame(let payload): payload.subscriptionID
     case .textFrame(let payload): payload.subscriptionID
     case .acknowledge(let payload): payload.subscriptionID
+    case .terminalSize(let payload): payload.subscriptionID
+    case .terminalSizeResult(let payload): payload.subscriptionID
     case .input(let payload): payload.subscriptionID
     case .history(let payload): payload.subscriptionID
     case .historyPage(let payload): payload.subscriptionID
@@ -349,9 +365,11 @@ nonisolated enum MirrorMessage: Codable, Sendable {
   }
   var sequence: UInt64? {
     switch self {
+    case .viewport(let payload): payload.sequence
     case .frame(let payload): payload.sequence
     case .textFrame(let payload): payload.sequence
     case .acknowledge(let payload): payload.sequence
+    case .terminalSizeResult(let payload): payload.sequence
     case .scrollResult(let payload): payload.sequence
     case .scrollState(let payload): payload.sequence
     case .conversationSnapshot(let payload): payload.sequence

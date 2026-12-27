@@ -14,6 +14,43 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct MirrorTerminalIntegrationTests {
+  @Test(.timeLimit(.minutes(1))) func phoneControlResizesTheSameShellAndRestoresCurrentSplit() async throws {
+    let fixture = try Fixture()
+    defer { fixture.close() }
+    let view = fixture.hostView
+    let window = try #require(fixture.windows.first)
+    let wrapper = GhosttySurfaceScrollView(surfaceView: view, hostKind: .terminal)
+    window.contentView = wrapper
+    wrapper.layoutSubtreeIfNeeded()
+    try await fixture.wait("shell ready") { fixture.hostText.contains("READY") }
+    let initial = try fixture.sourceFrame()
+    let originalBounds = wrapper.bounds.size
+    let pid = try await fixture.probeSize(columns: initial.columns, rows: initial.rows)
+    let phone = MirrorGrid(columns: 40, rows: 12)
+    for _ in 0..<2 {
+      try fixture.source.setTerminalSize(phone, in: view.id)
+      #expect(wrapper.bounds.size == originalBounds)
+      #expect(view.frame.width < originalBounds.width)
+      #expect(try await fixture.probeSize(columns: 40, rows: 12) == pid)
+      try fixture.source.setTerminalSize(nil, in: view.id)
+      #expect(view.frame.size == originalBounds)
+      #expect(try await fixture.probeSize(columns: initial.columns, rows: initial.rows) == pid)
+    }
+    try fixture.source.setTerminalSize(MirrorGrid(columns: 240, rows: 10), in: view.id)
+    #expect(try await fixture.probeSize(columns: initial.columns, rows: 10) == pid)
+    try fixture.source.setTerminalSize(phone, in: view.id)
+    window.setContentSize(CGSize(width: 1050, height: 740))
+    wrapper.layoutSubtreeIfNeeded()
+    #expect(try await fixture.probeSize(columns: 40, rows: 12) == pid)
+    try fixture.source.setTerminalSize(nil, in: view.id)
+    try await fixture.wait("current Mac size") {
+      guard let frame = try? fixture.sourceFrame() else { return false }
+      return frame.columns > initial.columns && frame.rows > initial.rows
+    }
+    let restored = try fixture.sourceFrame()
+    #expect(try await fixture.probeSize(columns: restored.columns, rows: restored.rows) == pid)
+  }
+
   /// A real zsh that marks its prompts like Ghostty's shell integration (OSC 133). Shell commands
   /// from a mirror go only at its primary prompt, and the line is cleared first (089 review
   /// R1, R2): a continuation prompt and a waiting `read` refuse, and a draft does not run.
@@ -1050,6 +1087,20 @@ struct MirrorTerminalIntegrationTests {
       try source.write(Data((command + "\n").utf8), to: hostView.id)
     }
 
+    func probeSize(columns: UInt32, rows: UInt32) async throws -> String {
+      try await wait("frame \(columns) x \(rows)") {
+        guard let frame = try? sourceFrame() else { return false }
+        return frame.columns == columns && frame.rows == rows
+      }
+      let file = directory.appending(path: "size")
+      if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+      try send("size")
+      try await wait("stty size") { FileManager.default.fileExists(atPath: file.path) }
+      let values = try String(contentsOf: file, encoding: .utf8).split(whereSeparator: \.isWhitespace)
+      #expect(values.dropFirst().map(String.init) == ["\(rows)", "\(columns)"])
+      return String(try #require(values.first))
+    }
+
     func sourceFrame() throws -> MirrorFrame {
       let frame = try source.snapshot(hostView.id)
       // Display replicas omit Host-only report modes and separately delivered metadata.
@@ -1137,6 +1188,7 @@ struct MirrorTerminalIntegrationTests {
       while :; do
         IFS= read -r action || continue
         case "$action" in
+          size) { printf '%s ' "$$"; stty size; } > size.tmp && mv size.tmp size;;
           hint) printf '\033[2J\033[HHINT\r\n› \033[2mAsk Codex to do anything\033[0m\r\n  gpt-5.6 · ~/work';;
           draft) printf '\033[2J\033[HDRAFT\r\n› Ask Codex to do anything\r\n  gpt-5.6 · ~/work';;
           claude-hint) printf '\033[2J\033[HHINT\r\n────\r\n❯ \033[2mTry "fix lint"\033[22m\r\n────\r\n  status';;

@@ -140,7 +140,9 @@
     /// The pane screen the fixture arguments open directly, or nil to run the real app.
     static func paneFixture() -> (session: MirrorSession, pane: MirrorPaneDescriptor)? {
       let arguments = CommandLine.arguments
-      guard arguments.contains("--mirror-ui-fixture") || conversationFixtureAgent != nil else { return nil }
+      guard !arguments.contains("--mirror-ui-connection-fixture"),
+        arguments.contains("--mirror-ui-fixture") || conversationFixtureAgent != nil
+      else { return nil }
       let channel = channel()
       let session = MirrorSession(
         configuration: .init(address: "127.0.0.1", port: 7880, pairingKey: ""), makeTransport: { _ in channel })
@@ -304,7 +306,7 @@
         CFNotificationCenterRemoveEveryObserver(
           CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
       }
-      private let lease = UUID()
+      private var lease = UUID()
       private let run = UUID()
       private let history = MirrorHistory(
         text: (1...401).map { "Retained line \($0)" }.joined(separator: "\n"), truncated: true)
@@ -312,6 +314,10 @@
       private var scrollPage = 0
       private var heldScrolls: [MirrorMessage] = []
       private var includesScrollState = false
+      private let supportsVT = CommandLine.arguments.contains("--mirror-ui-terminal-fixture")
+      private var grid = MirrorGrid(columns: 82, rows: 32)
+      private var usesTerminal = false
+      private var typed = ""
 
       func start() { onReady?() }
       func close(_ reason: String?) {
@@ -329,11 +335,26 @@
                 capabilities: [
                   "text-v1", "history", "refresh", "launch-profile", "agents-dispatch", "agent-input",
                   "shell-send", "agent-keys", "shell-keys", "profile-edit-v1", "project-add-v1",
-                ] + (conversation.isEmpty ? [] : ["conversation-v1"])
+                ] + (supportsVT ? ["vt-v1", MirrorTerminalSize.capability] : [])
+                  + (conversation.isEmpty ? [] : ["conversation-v1"])
                   + (CommandLine.arguments.contains("--mirror-ui-no-scroll-fixture") ? [] : ["remote-scroll"])
                   + (CommandLine.arguments.contains("--mirror-ui-scroll-boundary-fixture") ? ["scroll-state-v1"] : []),
                 hostRunID: run, hostName: "onevcat’s MacBook Pro")))
+        case .terminalSize:
+          guard case .terminalSize(let request) = message, usesTerminal else { return }
+          grid = MirrorGrid(columns: min(82, request.grid?.columns ?? 82), rows: min(32, request.grid?.rows ?? 32))
+          frame()
+          onMessage?(
+            .terminalSizeResult(.init(subscriptionID: lease, requestID: request.requestID, sequence: sequence)))
+        case .input:
+          if let bytes = message.bytes, usesTerminal {
+            typed += String(decoding: bytes, as: UTF8.self).debugDescription.dropFirst().dropLast()
+            frame()
+          }
         case .subscribe:
+          lease = UUID()
+          usesTerminal = message.representation == .terminal
+          grid = MirrorGrid(columns: 82, rows: 32)
           if case .subscribe(let payload) = message { includesScrollState = payload.includeScrollState == true }
           onMessage?(
             .subscribed(.init(paneID: message.paneID ?? pane.id, subscriptionID: lease, hostRunID: run)))
@@ -535,6 +556,25 @@
           onMessage?(
             .scrollState(
               .init(atTop: scrollPage == -2, atBottom: scrollPage == 0, sequence: sequence, subscriptionID: lease)))
+        }
+        if usesTerminal {
+          let esc = "\u{1B}"
+          let display = """
+            \(esc)[1;38;2;28;159;118mProwl Mirror\(esc)[0m   \(grid.columns) × \(grid.rows)\r
+            \(esc)[2m─────────────────────────────────────\(esc)[0m\r
+            Select a model\r
+            \(esc)[7m  › 01   Standard    \(esc)[0m\r
+                02   Fast\r
+                03   Extended\r
+            \r
+            $ \(typed)\(esc)[8;\(3 + typed.count)H
+            """
+          onMessage?(
+            .frame(
+              .init(
+                frame: .init(columns: grid.columns, rows: grid.rows, bytes: Data(display.utf8)),
+                sequence: sequence, subscriptionID: lease)))
+          return
         }
         if CommandLine.arguments.contains("--mirror-ui-scroll-fixture") {
           let text =

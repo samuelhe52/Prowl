@@ -2,6 +2,70 @@ import UIKit
 import XCTest
 
 final class ProwlMirror_iOSUITests: XCTestCase {
+  @MainActor
+  func testInteractiveTerminalSizeInputAndReader() {
+    let app = XCUIApplication()
+    app.launchArguments = ["--mirror-ui-fixture", "--mirror-ui-terminal-fixture"]
+    app.launch()
+    XCUIDevice.shared.orientation = .portrait
+    defer { XCUIDevice.shared.orientation = .portrait }
+    let size = app.buttons["terminal-size"]
+    let grid = app.staticTexts["terminal-grid"]
+    let display = app.descendants(matching: .any)["terminal-display"]
+    XCTAssertTrue(display.waitForExistence(timeout: 8))
+    XCTAssertEqual(grid.label, "82 × 32")
+    size.tap()
+    app.buttons["Control Terminal Size"].firstMatch.tap()
+    expectation(for: NSPredicate(format: "label != %@", "82 × 32"), evaluatedWith: grid)
+    waitForExpectations(timeout: 5)
+    let portrait = grid.label
+    app.buttons["terminal-toggle-keyboard"].tap()
+    app.typeText("demo")
+    let keyboard = app.keyboards.firstMatch
+    if keyboard.exists, keyboard.frame.height > 180 {
+      expectation(for: NSPredicate(format: "label != %@", portrait), evaluatedWith: grid)
+      waitForExpectations(timeout: 5)
+    }
+    XCTAssertTrue((display.value as? String)?.contains("demo") == true)
+    app.buttons["Ctrl"].tap()
+    app.typeText("c")
+    XCTAssertTrue((display.value as? String)?.contains("\\u{03}") == true)
+    XCUIDevice.shared.orientation = .landscapeLeft
+    app.buttons["terminal-toggle-keyboard"].tap()
+    XCTAssertTrue(grid.waitForExistence(timeout: 5))
+    expectation(for: NSPredicate(format: "label != %@", portrait), evaluatedWith: grid)
+    waitForExpectations(timeout: 5)
+    size.tap()
+    XCTAssertTrue(grid.wait(for: \.label, toEqual: "82 × 32", timeout: 5))
+    tapPaneAction(app, "Text Reader")
+    XCTAssertTrue(app.descendants(matching: .any)["mirror-live-scroll"].waitForExistence(timeout: 5))
+    tapPaneAction(app, "Interactive Terminal")
+    XCTAssertTrue(display.waitForExistence(timeout: 5))
+    XCTAssertEqual(grid.label, "82 × 32")
+  }
+
+  @MainActor
+  func testChatReleasesTerminalSize() {
+    let app = XCUIApplication()
+    app.launchArguments = ["--mirror-ui-conversation-fixture", "claude", "--mirror-ui-terminal-fixture"]
+    app.launch()
+    XCUIDevice.shared.orientation = .portrait
+    let chat = app.descendants(matching: .any).matching(identifier: "conversation-assistant").firstMatch
+    XCTAssertTrue(chat.waitForExistence(timeout: 10))
+    segment(app, "Screen").tap()
+    let grid = app.staticTexts["terminal-grid"]
+    XCTAssertTrue(grid.waitForExistence(timeout: 5))
+    app.buttons["terminal-size"].tap()
+    app.buttons["Control Terminal Size"].firstMatch.tap()
+    expectation(for: NSPredicate(format: "label != %@", "82 × 32"), evaluatedWith: grid)
+    waitForExpectations(timeout: 5)
+    segment(app, "Chat").tap()
+    XCTAssertTrue(chat.waitForExistence(timeout: 5))
+    segment(app, "Screen").tap()
+    XCTAssertTrue(grid.wait(for: \.label, toEqual: "82 × 32", timeout: 5))
+    XCTAssertTrue(app.buttons["terminal-size"].label.contains("Observe"))
+  }
+
   // MARK: - Helpers
 
   /// Opens the pane actions menu and taps one of its items.

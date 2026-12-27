@@ -403,6 +403,23 @@ final class GhosttyMirrorPaneSource: MirrorPaneSource {
     manager.activeWorktreeStates.lazy.compactMap { $0.surfaceAgentStates[id] }.first
   }
 
+  // A worktree can leave the active roster before its lease is torn down.
+  // Remember the actual surface without extending its lifetime.
+  private let controlledViews = NSMapTable<NSUUID, GhosttySurfaceView>.strongToWeakObjects()
+  var supportsTerminalSize: Bool { true }
+
+  func setTerminalSize(_ grid: MirrorGrid?, in pane: UUID) throws {
+    let key = pane as NSUUID
+    if let grid {
+      guard let view = view(pane) else { throw MirrorProtocolError.invalidMessage }
+      try view.setRemoteGrid(grid)
+      controlledViews.setObject(view, forKey: key)
+    } else {
+      try controlledViews.object(forKey: key)?.setRemoteGrid(nil)
+      controlledViews.removeObject(forKey: key)
+    }
+  }
+
   var supportsViewportText: Bool { true }
   var supportsScrollState: Bool { true }
 

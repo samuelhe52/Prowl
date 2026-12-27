@@ -40,6 +40,28 @@ final class MirrorSession: Identifiable {
   @ObservationIgnored private var expectationTask: Task<Void, Never>?
   private(set) var mode: Mode = .screen
   private(set) var conversation = MirrorConversationStore()
+  let terminal: MirrorTerminal
+  private(set) var supportsVT = false
+  private(set) var supportsReader = false
+  private(set) var supportsTerminalSize = false
+  private(set) var prefersReader = false
+  @ObservationIgnored private var viewportSupported = false
+  @ObservationIgnored private var viewport: MirrorMessage.ViewportPayload?
+  @ObservationIgnored private var retiredLease: UUID?
+  var usesVT: Bool { mode == .screen && supportsVT && !prefersReader }
+  var canType: Bool { usesVT && status == .live && !showsHistory && !isDeliveringMessage && !sendingKeys }
+
+  func toggleReader() {
+    guard status == .live, mode == .screen, supportsVT, supportsReader else { return }
+    prefersReader.toggle()
+    subscribe()
+  }
+
+  func type(_ bytes: Data) {
+    guard canType, let subscriptionID, !bytes.isEmpty, bytes.count <= MirrorWire.maximumInput else { return }
+    send(.input(.init(bytes: bytes, subscriptionID: subscriptionID)))
+  }
+
   private(set) var supportsConversation = false
   /// The Host answers screen prompts from here (docs-ai 089 S4).
   private(set) var supportsPromptRespond = false
@@ -215,6 +237,7 @@ final class MirrorSession: Identifiable {
   }
   var canScroll: Bool {
     status == .live && supportsRemoteScroll && subscriptionID != nil && !isScrolling && !showsHistory
+      && terminal.pending == nil
   }
   func canScroll(_ direction: MirrorMessage.ScrollDirection) -> Bool {
     canScroll && (direction == .upward ? scrollAtTop != true : scrollAtBottom != true)
@@ -301,9 +324,14 @@ final class MirrorSession: Identifiable {
     }
   ) {
     self.clock = clock
+    terminal = MirrorTerminal(clock: clock)
     self.scrollConfirmationTimeout = scrollConfirmationTimeout
     self.configuration = configuration
     self.makeTransport = makeTransport
+    terminal.send = { [weak self] in self?.send($0) }
+    terminal.timedOut = { [weak self] in
+      self?.transport?.close(String(localized: "Couldn’t confirm the terminal size. Reconnect to observe."))
+    }
   }
 
   func connect() {
@@ -312,6 +340,10 @@ final class MirrorSession: Identifiable {
     isSuspended = false
     error = nil
     status = .connecting
+    supportsVT = false
+    supportsReader = false
+    supportsTerminalSize = false
+    retiredLease = nil
     supportsLaunch = false
     supportsShellSend = false
     supportsAgentInput = false
@@ -345,6 +377,7 @@ final class MirrorSession: Identifiable {
         self.transport = nil
         self.finishCommand(.failure(CommandFailure.disconnected))
         self.subscriptionID = nil
+        self.terminal.reset(keepDisplay: true)
         self.clearScroll()
         self.clearScrollState()
         self.markDeliveryUncertain()
@@ -469,7 +502,8 @@ final class MirrorSession: Identifiable {
     if status == .disconnected {
       retry()
     } else if status == .live, supportsRefresh, let subscriptionID {
-      send(.refresh(.init(subscriptionID: subscriptionID)))
+      // Refresh asks for a screen frame. Chat has its own event stream.
+      if mode == .screen { send(.refresh(.init(subscriptionID: subscriptionID))) }
       querySubmission()
     }
   }
@@ -481,6 +515,7 @@ final class MirrorSession: Identifiable {
     {
       pane = nil
       panes = []
+      terminal.reset()
       text = ""
       revision = 0
       updatedAt = nil
@@ -509,6 +544,7 @@ final class MirrorSession: Identifiable {
     transport = nil
     old?.onClose = nil
     old?.close(nil)
+    terminal.reset(keepDisplay: true)
     subscriptionID = nil
     clearScroll()
     clearScrollState()
@@ -723,6 +759,7 @@ final class MirrorSession: Identifiable {
     }
     guard historyID == nil || historyOffset > 0 else { return }
     isLoadingHistory = true
+    terminal.observe()
     showsHistory = true
     send(
       .history(
@@ -733,6 +770,7 @@ final class MirrorSession: Identifiable {
 
   func scroll(_ direction: MirrorMessage.ScrollDirection) {
     guard canScroll(direction), let subscriptionID else { return }
+    terminal.allowResize(false)
     let request = PendingScroll(id: UUID(), direction: direction, subscriptionID: subscriptionID, baseline: revision)
     pendingScroll = request
     isScrolling = true
@@ -755,6 +793,7 @@ final class MirrorSession: Identifiable {
     scrollTimeout = nil
     pendingScroll = nil
     isScrolling = false
+    terminal.allowResize(supportsTerminalSize && usesVT && status == .live)
   }
 
   private func clearScrollState() {
@@ -814,17 +853,29 @@ final class MirrorSession: Identifiable {
     guard let pane else { return }
     status = .subscribing
     revision = 0
+    retiredLease = subscriptionID
     subscriptionID = nil
+    viewport = nil
+    terminal.reset()
     screenPrompt = nil
     clearScroll()
     clearScrollState()
+    let representation = mode == .conversation ? "conversation" : (usesVT ? "vt" : "text")
     MirrorLog.session.info(
-      "Subscribe pane \(pane.id, privacy: .public) as \(self.mode == .conversation ? "conversation" : "text", privacy: .public)"
+      "Subscribe pane \(pane.id, privacy: .public) as \(representation, privacy: .public)"
     )
     if mode == .conversation {
       let since = conversation.latestSequence > 0 ? conversation.latestSequence : nil
       resumesConversation = since != nil
       send(.subscribe(.init(paneID: pane.id, representation: .conversation, intent: intent, since: since)))
+      return
+    }
+    if usesVT {
+      send(
+        .subscribe(
+          .init(
+            paneID: pane.id, representation: .terminal, intent: intent,
+            includeViewportText: viewportSupported ? true : nil, includeScrollState: supportsScrollState ? true : nil)))
       return
     }
     send(
@@ -837,9 +888,17 @@ final class MirrorSession: Identifiable {
   private func send(_ message: MirrorMessage) { transport?.send(message, closeAfterSending: false) }
 
   private func receive(_ message: MirrorMessage) {
+    // A frame sent before the Host received our change of representation can
+    // still arrive while the replacement subscription is being negotiated.
+    if let retiredLease, message.subscriptionID == retiredLease, message.kind != .subscribed { return }
     switch message.kind {
     case .panes:
-      guard message.capabilities?.contains("text-v1") == true else {
+      supportsVT = message.capabilities?.contains("vt-v1") == true
+      supportsTerminalSize = supportsVT && message.capabilities?.contains(MirrorTerminalSize.capability) == true
+      viewportSupported = message.capabilities?.contains("viewport-text-v1") == true
+      supportsReader = message.capabilities?.contains("text-v1") == true
+      if !supportsReader { prefersReader = false }
+      guard supportsVT || supportsReader else {
         status = .incompatible
         error = "Update Prowl on this Host to enable mobile text mirrors."
         transport?.close(nil)
@@ -895,6 +954,7 @@ final class MirrorSession: Identifiable {
         return
       }
       subscriptionID = lease
+      if usesVT { terminal.start(lease, canResize: supportsTerminalSize) }
       hostRunID = message.hostRunID
       historyID = nil
       historyLines = []
@@ -931,8 +991,28 @@ final class MirrorSession: Identifiable {
       updatedAt = Date()
       status = .live
       if !events.isEmpty { send(.acknowledge(.init(sequence: sequence, subscriptionID: lease))) }
+    case .viewport:
+      guard usesVT, viewportSupported, case .viewport(let payload) = message,
+        payload.subscriptionID == subscriptionID, payload.sequence > revision
+      else { return invalidMessage() }
+      viewport = payload
+    case .frame:
+      guard usesVT, case .frame(let payload) = message, payload.subscriptionID == subscriptionID,
+        payload.sequence > revision, !viewportSupported || viewport?.sequence == payload.sequence,
+        commitScrollState(sequence: payload.sequence)
+      else { return invalidMessage() }
+      revision = payload.sequence
+      terminal.display(payload, viewport: viewport?.text) { [weak self] in
+        self?.updatedAt = Date()
+        self?.status = .live
+      }
+      viewport = nil
+    case .terminalSizeResult:
+      guard case .terminalSizeResult(let result) = message,
+        terminal.confirm(result, sequence: revision)
+      else { return invalidMessage() }
     case .textFrame:
-      guard let lease = subscriptionID, message.subscriptionID == lease,
+      guard !usesVT, mode == .screen, let lease = subscriptionID, message.subscriptionID == lease,
         let sequence = message.sequence, sequence > revision, let replacement = message.text,
         replacement.utf8.count <= MirrorWire.maximumPayload / 8, commitScrollState(sequence: sequence)
       else {
@@ -994,6 +1074,10 @@ final class MirrorSession: Identifiable {
       }
       transport?.close(nil)
     case .failure:
+      if case .failure(let failure) = message, failure.error.hasPrefix("SIZE_UNAVAILABLE") {
+        terminal.refused(failure)
+        return
+      }
       if consumeScrollFailure(message) { return }
       if message.error?.hasPrefix("HISTORY_UNAVAILABLE") == true,
         message.subscriptionID == subscriptionID

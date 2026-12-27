@@ -15,6 +15,7 @@ final class MirrorHost {
     // Subscription membership changes publish count, including takeovers with an unchanged count.
     didSet { updateDeviceActivity() }
   }
+  private(set) var controlledGrids: [UUID: MirrorGrid] = [:]
   private var devicePaneIDs: [UUID: Set<UUID>] = [:]
   /// Saved at each valid edit, so that a start at launch uses the endpoint shown in Settings
   /// and never a wider one from an earlier session (docs-ai 091).
@@ -338,6 +339,10 @@ final class MirrorHost {
     var includeStyledScrollback = false
     var includeScrollState = false
     var unstableCaptures = 0
+    var sizeRequest: MirrorTerminalSize?
+    var sizeSequence: UInt64?
+    var burst: Task<Void, Never>?
+    var remainingPolls = 0
     var gate = MirrorFrameGate()
     var textGate = MirrorTextFrameGate()
     var history: MirrorHistory?
@@ -525,7 +530,7 @@ final class MirrorHost {
     peers.removeAll()
     commandPeers.removeAll()
     commandDevices.removeAll()
-    subscriptions.removeAll()
+    for id in Array(subscriptions.keys) { removeSubscription(id) }
     for task in conversationReleases.values { task.cancel() }
     conversationReleases.removeAll()
     for feed in conversationFeeds.values { feed.stop() }
@@ -717,6 +722,7 @@ final class MirrorHost {
                     "launch-profile", "launch-shell", "agents-dispatch", "agent-input", "prompt-respond", "agent-keys",
                     "shell-send", "shell-keys", "profile-edit-v1", "project-add-v1",
                   ] : [])
+                + (source.supportsTerminalSize ? [MirrorTerminalSize.capability] : [])
                 + (source.supportsBoundedHistory ? ["history"] : [])
                 + (source.supportsRemoteScroll ? ["remote-scroll"] : [])
                 + (source.supportsViewportText ? ["viewport-text-v1"] : [])
@@ -735,6 +741,8 @@ final class MirrorHost {
         try refresh(message, peer: peer)
       case .input:
         try writeInput(message, peer: peer)
+      case .terminalSize:
+        try resize(message, peer: peer)
       case .scroll:
         try scroll(message, peer: peer)
       case .history:
@@ -763,6 +771,68 @@ final class MirrorHost {
       !bytes.isEmpty, bytes.count <= MirrorWire.maximumInput
     else { throw MirrorProtocolError.invalidMessage }
     try source.write(bytes, to: subscription.paneID)
+    interactivePoll(peer.id)
+  }
+
+  /// Poll just this pane at 30 Hz after input or a resize. The ordinary poll
+  /// continues to handle idle panes. The frame gate still bounds a slow peer.
+  private func interactivePoll(_ peerID: UUID) {
+    guard let lease = subscriptions[peerID]?.id else { return }
+    // Further keystrokes extend the run without postponing its next tick.
+    subscriptions[peerID]?.remainingPolls = 9
+    guard subscriptions[peerID]?.burst == nil else { return }
+    subscriptions[peerID]?.burst = Task { [weak self, clock] in
+      while !Task.isCancelled {
+        do { try await clock.sleep(for: .milliseconds(33)) } catch { return }
+        guard let self, !Task.isCancelled, subscriptions[peerID]?.id == lease else { return }
+        subscriptions[peerID]?.remainingPolls -= 1
+        poll(only: peerID)
+        if subscriptions[peerID]?.remainingPolls == 0 {
+          subscriptions[peerID]?.burst = nil
+          return
+        }
+      }
+    }
+  }
+
+  private func resize(_ message: MirrorMessage, peer: MirrorConnection) throws {
+    guard case .terminalSize(let request) = message,
+      var subscription = subscription(for: message, peer: peer),
+      subscription.representation == .terminal, source.supportsTerminalSize
+    else { throw MirrorProtocolError.invalidMessage }
+    if let previous = subscription.sizeRequest, previous.requestID == request.requestID {
+      guard previous == request else { throw MirrorProtocolError.invalidMessage }
+      if let sequence = subscription.sizeSequence {
+        peer.send(
+          .terminalSizeResult(
+            .init(
+              subscriptionID: subscription.id, requestID: request.requestID, sequence: sequence)))
+      }
+      return
+    }
+    do {
+      if let grid = request.grid {
+        guard grid.isValidRequest, subscription.scroll?.isPending != true,
+          subscription.sizeRequest == nil || subscription.sizeSequence != nil
+        else { throw MirrorProtocolError.invalidMessage }
+      }
+      try source.setTerminalSize(request.grid, in: subscription.paneID)
+    } catch {
+      peer.send(
+        .failure(
+          .init(
+            error: "SIZE_UNAVAILABLE: Host cannot apply this grid.", subscriptionID: subscription.id,
+            requestID: request.requestID)))
+      return
+    }
+    // Even a grid that fits exactly needs a receipt. A frame already on
+    // the wire must be acknowledged before the fresh capture can go out.
+    subscription.gate.requestRefresh()
+    subscription.sizeRequest = request
+    subscription.sizeSequence = nil
+    subscriptions[peer.id] = subscription
+    if request.grid == nil { controlledGrids.removeValue(forKey: subscription.paneID) }
+    interactivePoll(peer.id)
   }
 
   private func scroll(_ message: MirrorMessage, peer: MirrorConnection) throws {
@@ -779,7 +849,9 @@ final class MirrorHost {
       }
       return
     }
-    guard subscription.scroll?.isPending != true else {
+    guard subscription.scroll?.isPending != true,
+      subscription.sizeRequest == nil || subscription.sizeSequence != nil
+    else {
       peer.send(
         .failure(
           .init(
@@ -1101,8 +1173,16 @@ final class MirrorHost {
       next.feed = feed
     }
     // Prepare and encode before revoking the old lease. Capture failure leaves it intact.
-    let first = next.feed == nil ? try capture(&next) : nil
+    var first = next.feed == nil ? try capture(&next) : nil
     if let first { _ = try MirrorWire.encode(first) }
+    if (own ?? previous?.value)?.sizeRequest?.grid != nil {
+      // The preflight bytes describe the outgoing owner's grid. Re-capture
+      // after restoring the local split and waiting for the Ghostty I/O thread.
+      first = nil
+      next.gate = MirrorFrameGate()
+      next.textGate = MirrorTextFrameGate()
+    }
+    if own != nil { removeSubscription(peer.id) }
     if let previous {
       removeSubscription(previous.key)
       if let oldPeer = peers[previous.key] { end(oldPeer, reason: .takenOver) }
@@ -1225,8 +1305,8 @@ final class MirrorHost {
           truncated: history.truncated)))
   }
 
-  private func poll() {
-    for (id, var subscription) in subscriptions {
+  private func poll(only peerID: UUID? = nil) {
+    for (id, var subscription) in subscriptions where peerID == nil || peerID == id {
       guard let peer = peers[id] else { continue }
       guard source.panes().contains(where: { $0.id == subscription.paneID }) else {
         removeSubscription(id)
@@ -1241,15 +1321,30 @@ final class MirrorHost {
       }
       do {
         if let frame = try capture(&subscription) {
-          var result: MirrorMessage?
+          var scrollResult: MirrorMessage?
+          var sizeResult: MirrorMessage?
           if let scroll = subscription.scroll, scroll.isPending, scroll.isReady, let sequence = frame.sequence {
             subscription.scroll?.sequence = sequence
-            result = .scrollResult(
+            scrollResult = .scrollResult(
               .init(requestID: scroll.payload.requestID, sequence: sequence, subscriptionID: subscription.id))
+          }
+          if let request = subscription.sizeRequest, case .frame(let payload) = frame {
+            if request.grid != nil {
+              let grid = MirrorGrid(columns: payload.frame.columns, rows: payload.frame.rows)
+              if controlledGrids[subscription.paneID] != grid { controlledGrids[subscription.paneID] = grid }
+            }
+            if subscription.sizeSequence == nil {
+              subscription.sizeSequence = payload.sequence
+              sizeResult = .terminalSizeResult(
+                .init(
+                  subscriptionID: subscription.id, requestID: request.requestID, sequence: payload.sequence))
+            }
           }
           subscriptions[id] = subscription
           send(frame, subscription: subscription, to: peer)
-          if let result { peer.send(result) }
+          // Returning to Observe can finish on the same frame as a scroll.
+          if let scrollResult { peer.send(scrollResult) }
+          if let sizeResult { peer.send(sizeResult) }
         } else {
           subscriptions[id] = subscription
         }
@@ -1273,6 +1368,11 @@ final class MirrorHost {
   @discardableResult
   private func removeSubscription(_ peerID: UUID) -> Subscription? {
     guard let removed = subscriptions.removeValue(forKey: peerID) else { return nil }
+    removed.burst?.cancel()
+    if removed.sizeRequest?.grid != nil {
+      controlledGrids.removeValue(forKey: removed.paneID)
+      try? source.setTerminalSize(nil, in: removed.paneID)
+    }
     if removed.feed != nil || removed.holdsFeed { scheduleConversationRelease(paneID: removed.paneID) }
     return removed
   }

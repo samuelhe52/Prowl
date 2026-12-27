@@ -25,7 +25,7 @@ is `{"list":{}}`; a subscribe is `{"subscribe":{"_0":{"paneID":"UUID",
 fixed-byte vectors, independent of encode/decode round-trip tests.
 
 Controls: challenge, authenticate, pair, paired, authenticated; list, panes;
-subscribe, subscribed, acknowledge, input, refresh, scroll, scrollResult, viewport; history, historyPage; command,
+subscribe, subscribed, acknowledge, input, refresh, terminalSize, terminalSizeResult, scroll, scrollResult, viewport; history, historyPage; command,
 commandResult, commandReceipt; pushRegister, pushUnregister, pushStatus; compress; failure, ended, ping, pong. There is no private
 Agent-state or private submission control. Command envelopes preserve the public
 CLI JSON and UUID request ID. See the feature documentation for command scope.
@@ -139,7 +139,7 @@ the enrollment connection and reconnecting with its device credential. Host name
 are display metadata, never identity. Authentication has a five-second deadline.
 Failure accounting and pending TLS pools are bounded. No secret is logged.
 
-A subscribed connection has exactly one lease. Every input, scroll, ACK, history request,
+A subscribed connection has exactly one lease. Every input, size request, scroll, ACK, history request,
 refresh and targeted command must match it. Takeover revokes the previous connection.
 Delayed commands recheck authorization immediately before delivery. A command result
 is not a terminal/frame acknowledgement. One unacknowledged frame per subscriber
@@ -148,6 +148,32 @@ bounds backpressure; an ACK must exactly match its outstanding sequence.
 History ID/offset refer to one frozen snapshot, with fixed total and capture time.
 Pages cannot overlap, skip or exceed the total byte budget. Heartbeats run every
 two seconds; eight seconds without inbound traffic ends an established connection.
+
+## Terminal size and direct input
+
+A Host advertising `terminal-size-v1` accepts `terminalSize` on the current
+authenticated `vt-v1` subscription. The payload contains `subscriptionID`
+and `requestID` (UUIDs), and an optional `grid` with UInt32 `columns`
+(20…240) and `rows` (4…120). Omit `grid` to restore the current Mac pane.
+The Host derives the pane from the subscription. Each dimension is limited to
+the local split. The program sees a real PTY window change.
+
+After a fresh capture the Host sends `terminalSizeResult` with the same two
+IDs and the new frame's `sequence`. Read the actual dimensions from that
+binary VT frame. A refresh is required even for an identical grid. A correlated
+`SIZE_UNAVAILABLE` failure leaves the previous request in force. A release
+can supersede an outstanding resize. Other size and scroll requests are serialized.
+iOS coalesces measurements for 120 ms, holds the last grid when the keyboard
+leaves too little space, and closes an unconfirmed lease after five seconds.
+Disconnect, takeover, switching representation and stopping the Host end size
+control. An incoming subscriber starts in Observe.
+
+iOS renders a fresh screen from each complete `vt-v1` frame and acknowledges
+after decoding. It uses the existing `input` control for direct key bytes and
+respects the snapshot's keyboard modes. Direct input requires the live VT lease
+in either size mode. The Host briefly polls that pane at 33 ms intervals after
+input and size changes. The one-frame ACK limit still applies. Chat and the
+text reader use their existing structured commands.
 
 ## Remote scroll
 
@@ -385,13 +411,14 @@ It presses Control-E and Control-U to clear the line, checks the prompt again, t
 the text and presses Return. One-line text is written as plain bytes, so the shell's kill ring
 keeps the cleared draft for Control-Y. Text with newlines or tabs is pasted. Success has `command: "send"` and
 `data.input` with UTF-8 `bytes` and `trailing_enter_sent: true`. A refusal after the line was
-cleared says so. Hosts before this feature do not advertise `shell-send`; clients then keep
-shell panes read-only.
+cleared says so. The composer requires a Host that advertises `shell-send`.
+A VT subscription sends direct key bytes through `input` instead.
 
 ## Keys for agent panes (`agent-keys`)
 
 A client with the `agent-keys` capability can press navigation and control keys in the agent
-pane it mirrors (docs-ai 089 S5): the iOS Terminal key bar and Stop. A Host that also advertises
+pane it mirrors (docs-ai 089 S5). The iOS text reader key bar and Stop use this command.
+A Host that also advertises
 `shell-keys` presses them in shell panes too. The command is
 `agentKeys {pane, keys}`. `keys` holds 1 to 8 of `esc`, `ctrl-c`, `tab`, `shift-tab`, `up`,
 `down`, `left`, `right` and `enter`. `ctrl-c` can only be the last key, because it may end the

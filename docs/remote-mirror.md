@@ -153,8 +153,37 @@ Mac clients default to **Fit to Window**, shrinking the complete terminal to
 fit without changing the Host PTY. **Original Size** restores readable native-size
 glyphs with local panning. It starts at the top; subsequent window resizes preserve
 the manual scroll position within the available bounds. Large Host grids can make
-Fit to Window text small. iOS
-renders replacement text with local reflow. Cleared output is not an archive.
+Fit to Window text small.
+
+### Interactive terminal on iPhone and iPad
+
+Choose **Terminal** to see the running program's fixed grid, colors and cursor.
+Tap the grid or the keyboard button to type directly. Return submits the line.
+Arrows, Escape, Tab, Home, End, Page Up, Page Down, Insert, Delete and F1–F12 are
+on the horizontal key strip. Swipe it to reach more keys. Tap **Ctrl**, **Alt**
+or **⇧** before a key to modify it once. For example, Ctrl followed by C can stop a
+running process. Physical keyboards also work. Paste sends up to 64 KB at once.
+Direct keys go to the program currently in the foreground, including a shell.
+They bypass the composer's draft and delivery checks.
+
+- **Observe** starts each connection at the Mac's size. Drag a large grid to see
+  other cells. You can type in either size mode.
+- Tap **Observe**, then **Control Terminal Size** to resize the actual terminal.
+  Its program can redraw. The grid follows the space above the keyboard, including
+  after rotation. With fewer than four rows or twenty columns, it keeps the last
+  usable size. Hide the keyboard to get more space.
+- The size beside the mode is the actual grid in columns × rows. **Mac limit**
+  means the Mac split holds fewer cells on at least one axis. The Mac keeps the
+  other panes in place and shows the smaller terminal inside its split.
+- Tap **Control** to return to Observe. Changing to Chat, History or the text
+  reader, closing the connection, leaving the app or losing the subscription
+  returns the terminal to the current Mac size. The Mac user can disconnect
+  the mirror from the device row without unpairing it.
+
+**… → Text Reader** opens the reflowing screen with the composer and prompt
+panel. **Interactive Terminal** switches back. A Host without VT support uses
+the reader automatically. The resize button requires a Host with size control.
+Cleared output is not an archive.
 
 On iOS, the first launch asks you to pair with a Mac. After that the app opens on the
 agents of the last Mac you chose, titled with the Mac's name; the Settings menu (the gear at the top left)
@@ -178,8 +207,7 @@ shows what it waits for above the composer. The **…** menu holds **History** a
 Output** for the terminal, **Reconnect** or **Take Over**, and **Disconnect**. The list keeps refreshing behind the pane, so a new agent or a closed pane
 is noticed within a few seconds.
 
-On a Host advertising remote scrolling, **Scroll Up** and **Scroll Down** (round buttons that
-float at the bottom right of Terminal, above **Latest**) move the live Host terminal by its current pane height minus three rows (at least one
+On a Host advertising remote scrolling, **Scroll Up** and **Scroll Down** move the live Host terminal by its current pane height minus three rows (at least one
 row). Native scrollback moves by that exact number of rows. Application-owned
 scrolling receives the equivalent precision wheel distance. Internal Agent defaults account for known application
 wheel steps: Codex uses three rows per event and reserves eight pane rows for its
@@ -190,9 +218,9 @@ settings and application behavior can still affect TUI distance. These buttons s
 view on all clients. Wheel and touch gestures only move the local readable view;
 they never request remote scrolling. Each completed remote scroll resets the local
 reader to the top in both directions, including Mac Original Size mode. On iOS the
-two buttons are a small capsule at the top right of the reader, with **Scrolling…** or
-an error to its left. The reader follows the newest output while its end is in view;
-after you scroll away, an arrow button returns to it and following starts again.
+two buttons sit at the top right. The interactive terminal shows a progress indicator
+while a scroll is pending. The text reader follows the newest output while its end is in view.
+After you scroll away, an arrow button returns to it and following starts again.
 
 A current Host sends frame-matched boundary state. **Scroll Up** is disabled at
 a known top and **Scroll Down** at a known bottom. Native terminal scrollback can
@@ -201,8 +229,8 @@ cannot be established, leaves them unknown and the buttons available. An unchang
 frame does not prove a boundary. Older Hosts without boundary metadata keep both
 directions available when remote scrolling is supported.
 
-**Scrolling…** remains visible until a fresh Host frame confirms the request,
-or a five-second timeout ends the wait. A boundary that does not change the frame
+The scroll controls wait for a fresh Host frame to confirm the request
+or a five-second timeout to end the wait. A boundary that does not change the frame
 still completes. Requests are never automatically replayed after uncertainty.
 The Host handles scrolling using its terminal's negotiated mouse/alternate-scroll
 mode, aimed at the center of its grid. Application-specific scroll regions or
@@ -216,16 +244,18 @@ its own screen. Native terminal scrollback also keeps its styles when both Macs
 support styled scrollback and the viewport can be reconstructed safely (see
 **Native history appearance on Mac** below). Otherwise it displays
 **Host scrollback · Plain text** using that viewport's physical rows. Returning
-to the active viewport restores the styled terminal. This is selected from
-terminal state, independent of the Agent being run; mobile remains text throughout.
+to the active viewport restores the styled terminal. On iOS, the interactive
+terminal also shows plain text in native scrollback. The iOS text reader and
+Android use text throughout.
 
 History remains a separate, read-only view. Its scrolling and page loading do not
 send remote scroll input or change the frozen snapshot. No output archive or
 cross-frame text merging is added.
 
-Host samples subscribed panes every 200 ms and allows only one unacknowledged frame
-per subscription. Unchanged frames are omitted; text geometry and truncation are
-also part of the change check. No subscriptions means no terminal sampling.
+The Host samples subscribed panes every 200 ms. After direct input or a size
+request, it samples that pane every 33 ms for about 300 ms. Each subscription
+allows one unacknowledged frame. The Host omits unchanged frames and includes
+text geometry and truncation in the comparison. Sampling stops with the subscription.
 
 **History** pages one frozen retained-text snapshot, 200 lines at a time, with a
 2 MiB UTF-8 budget. Refresh starts a new snapshot. Graphics, link targets and cursor
@@ -514,12 +544,12 @@ Hide Keyboard button shows too. Both float above the composer in one row, Hide K
 left edge and the arrow at the right edge; the chat leaves room under its last message so the
 button does not cover it. While the agent works and the
 composer is empty, its button becomes **Stop**, which presses Escape on the Mac after you
-confirm. In Terminal, agent and shell panes get a key bar ordered by use, with Return first. An agent
+confirm. In the text reader, agent and shell panes get a key bar ordered by use, with Return first. An agent
 pane's bar is Return, ↑, ↓, esc, ⇥, ⇧⇥, ←, →, ⌃C: the arrows and Return work a TUI's menus,
 and ⌃C, which can end the agent, is last. A shell pane's bar is Return, ⌃C, ⇥, ↑, ↓, esc, ←, →,
 ⇧⇥: ⌃C stops a command, Tab completes and the arrows recall history.
 When the Mac refuses a key or Stop, for example because someone is typing there, the reason
-shows above the composer. The prompt panel shows in Terminal too, above the key bar. While a message is still on its way to the Mac, the key bar and prompt answers wait.
+shows above the composer. The prompt panel shows in the text reader too, above the key bar. While a message is still on its way to the Mac, the key bar and prompt answers wait.
 When the agent is blocked and the Host cannot read the question as a menu (a dialog layout it
 does not know, or a typed answer), there is no prompt panel. A red **Blocked** strip shows
 instead. In Chat it has **Answer in Terminal**, which opens the terminal screen; the dialog
@@ -528,7 +558,7 @@ takes no keys for the pane.
 The iOS app logs connections, prompts and Host command results to the unified log under the
 subsystem `com.onevcat.prowl.mirror-ios`; collect it with Console.app or `log collect --device`.
 The floating composer
-under both views sends through `agents.input`; a note appears only when the Host refused
+under Chat and the text reader sends through `agents.input`; a note appears only when the Host refused
 something or a receipt needs a look. While the agent works, Send still delivers: the agent
 gets the message as if it was typed on the Mac. When a draft in the agent's input box on the
 Mac refuses the message, a card above the composer shows that draft and asks what to do:
@@ -679,7 +709,7 @@ terminal renderer, font, font size and colors used by the live Mirror display.
 This is separate from **History**, which remains a retained-text snapshot.
 Older Hosts, histories exceeding the replay limit, or a viewport that cannot be
 reconstructed safely use the existing **Host scrollback · Plain text** fallback.
-Mobile clients continue using text-v1 and require no update for this feature.
+iOS uses plain viewport text for Host scrollback and restores the VT grid at the live bottom.
 Mac frame updates also work with a fixed Ghostty `title`, including after a config
 reload. If the local replica cannot confirm frame parsing within 30 seconds,
 Mirror disconnects with an error rather than silently stopping updates. Reconnect

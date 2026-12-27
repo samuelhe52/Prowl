@@ -165,6 +165,10 @@ final class GhosttySurfaceView: NSView, Identifiable {
   private(set) var surfaceCreationArmed = false
   private var trackingArea: NSTrackingArea?
   private var lastBackingSize: CGSize = .zero
+  // A local PTY under remote size control still handles local input and scrolling.
+  // mirrorGrid instead belongs to a display-only replica.
+  private(set) var remoteGrid: MirrorGrid?
+  private var lastLocalSize: CGSize = .zero
   var lastPerformKeyEvent: TimeInterval?
   private var currentCursor: NSCursor = .iBeam
   var focused = false
@@ -714,6 +718,59 @@ final class GhosttySurfaceView: NSView, Identifiable {
     }
   }
 
+  func setRemoteGrid(_ grid: MirrorGrid?) throws {
+    if let grid {
+      guard grid.isValidRequest, mirrorGrid == nil, let surface,
+        remoteBackingSize(grid, available: localBackingSize(), surface: surface) != nil
+      else { throw MirrorProtocolError.invalidMessage }
+    }
+    remoteGrid = grid
+    lastBackingSize = .zero
+    if let wrapper = scrollWrapper {
+      wrapper.needsLayout = true
+      wrapper.layoutSubtreeIfNeeded()
+    }
+    updateSurfaceSize()
+  }
+
+  /// Measure the enclosing split, never the already constrained inner view.
+  private func localBackingSize() -> CGSize {
+    // In canvas mode convertToBacking includes the zoom transform.
+    if let pinned = scrollWrapper?.pinnedSize {
+      let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+      return CGSize(width: pinned.width * scale, height: pinned.height * scale)
+    }
+    if remoteGrid != nil, let wrapper = scrollWrapper {
+      return wrapper.convertToBacking(wrapper.bounds.size)
+    }
+    return convertToBacking(bounds.size)
+  }
+
+  private func remoteBackingSize(
+    _ grid: MirrorGrid, available: CGSize, surface: ghostty_surface_t
+  ) -> CGSize? {
+    let size = ghostty_surface_size(surface)
+    let cell = CGSize(width: CGFloat(size.cell_width_px), height: CGFloat(size.cell_height_px))
+    guard cell.width > 0, cell.height > 0 else { return nil }
+    // Keep Ghostty's padding and partial cell remainder. A request larger than
+    // this split uses the available pixels on that axis.
+    let horizontal = max(0, CGFloat(size.width_px) - CGFloat(size.columns) * cell.width)
+    let vertical = max(0, CGFloat(size.height_px) - CGFloat(size.rows) * cell.height)
+    guard available.width >= 5 * cell.width + horizontal, available.height >= 2 * cell.height + vertical
+    else { return nil }
+    return CGSize(
+      width: min(available.width, CGFloat(grid.columns) * cell.width + horizontal),
+      height: min(available.height, CGFloat(grid.rows) * cell.height + vertical))
+  }
+
+  func remoteViewportSize(in outer: CGSize) -> CGSize {
+    guard let remoteGrid, let surface else { return outer }
+    let available = localBackingSize()
+    guard let pixels = remoteBackingSize(remoteGrid, available: available, surface: surface) else { return outer }
+    return CGSize(
+      width: outer.width * pixels.width / available.width, height: outer.height * pixels.height / available.height)
+  }
+
   func updateSurfaceSize() {
     resumeDeferredOcclusionIfNeeded()
     guard let surface else { return }
@@ -729,15 +786,15 @@ final class GhosttySurfaceView: NSView, Identifiable {
       }
       return
     }
-    // When pinnedSize is set (canvas mode), convertToBacking() includes the
-    // .scaleEffect() layer transform, producing scale-dependent backing sizes.
-    // Use the pinned size with the window's raw backing scale factor instead.
+    let local = localBackingSize()
     let backingSize: CGSize
-    if let pinnedSize = scrollWrapper?.pinnedSize {
-      let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-      backingSize = CGSize(width: pinnedSize.width * scale, height: pinnedSize.height * scale)
+    if let remoteGrid {
+      guard let inner = remoteBackingSize(remoteGrid, available: local, surface: surface) else { return }
+      lastLocalSize = local
+      backingSize = inner
     } else {
-      backingSize = convertToBacking(bounds.size)
+      backingSize = local.width > 0 && local.height > 0 ? local : lastLocalSize
+      lastLocalSize = .zero
     }
     if backingSize == lastBackingSize {
       return

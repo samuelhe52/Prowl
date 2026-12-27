@@ -265,6 +265,68 @@ struct MirrorSessionTests {
     #expect(session.status == .disconnected)
   }
 
+  @Test(.timeLimit(.minutes(1))) func vtInputIsDirectAndHistoryReturnsControl() async throws {
+    let transport = FakeTransport()
+    let session = makeSession(transport)
+    let pane = MirrorPaneDescriptor(id: UUID(), title: "Shell", directory: "/", busy: false)
+    let run = UUID()
+    let lease = UUID()
+    session.connect()
+    let capabilities = ["text-v1", "vt-v1", "history", "viewport-text-v1", MirrorTerminalSize.capability]
+    transport.onMessage?(.panes(.init(panes: [pane], capabilities: capabilities, hostRunID: run)))
+    session.select(pane)
+    #expect(transport.sent.last?.representation == .terminal)
+    transport.onMessage?(.subscribed(.init(paneID: pane.id, subscriptionID: lease, hostRunID: run)))
+    transport.onMessage?(.viewport(.init(text: nil, sequence: 1, subscriptionID: lease)))
+    let frame = MirrorFrame(columns: 80, rows: 24, bytes: Data("shell".utf8))
+    transport.onMessage?(.frame(.init(frame: frame, sequence: 1, subscriptionID: lease)))
+    while session.status == .subscribing && !Task.isCancelled { await Task.yield() }
+    #expect(session.terminal.screen?.text.hasPrefix("shell") == true)
+    #expect(transport.sent.last?.kind == .acknowledge)
+    session.type(Data([27, 91, 65]))
+    #expect(transport.sent.last?.bytes == Data([27, 91, 65]))
+    #expect(transport.sent.last?.subscriptionID == lease)
+    session.terminal.measure(.init(columns: 48, rows: 18))
+    session.terminal.control()
+    #expect(transport.sent.last?.kind == .terminalSize)
+    session.loadHistory(refresh: true)
+    guard case .terminalSize(let release) = transport.sent.dropLast().last else {
+      Issue.record("History must release the grid")
+      return
+    }
+    #expect(release.grid == nil)
+    session.type(Data([13]))
+    #expect(transport.sent.last?.kind == .history)
+    session.showsHistory = false
+    session.toggleReader()
+    #expect(transport.sent.last?.representation == .text)
+    transport.onMessage?(.frame(.init(frame: frame, sequence: 2, subscriptionID: lease)))
+    #expect(session.terminal.screen == nil)
+    #expect(session.status == .subscribing)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func vtOnlyHostsKeepTheLastFrameWhenDisconnected() async throws {
+    let transport = FakeTransport()
+    let session = makeSession(transport)
+    let pane = MirrorPaneDescriptor(id: UUID(), title: "Shell", directory: "/", busy: false)
+    let lease = UUID()
+    let run = UUID()
+    session.open(pane, mode: .screen)
+    transport.onMessage?(.panes(.init(panes: [pane], capabilities: ["vt-v1"], hostRunID: run)))
+    transport.onMessage?(.subscribed(.init(paneID: pane.id, subscriptionID: lease, hostRunID: run)))
+    let frame = MirrorFrame(columns: 50, rows: 8, bytes: Data("final frame".utf8))
+    transport.onMessage?(.frame(.init(frame: frame, sequence: 1, subscriptionID: lease)))
+    while session.status == .subscribing && !Task.isCancelled { await Task.yield() }
+    session.toggleReader()
+    session.terminal.measure(.init(columns: 32, rows: 6))
+    session.terminal.control()
+    #expect(session.usesVT && !session.supportsReader)
+    #expect(!session.terminal.wantsControl && transport.sent.last?.kind == .acknowledge)
+    transport.onClose?("Disconnected")
+    #expect(session.terminal.screen?.text.hasPrefix("final frame") == true)
+    #expect(!session.canType && session.status == .disconnected)
+  }
+
   private func makeSession(_ transport: FakeTransport) -> MirrorSession {
     MirrorSession(
       configuration: .init(

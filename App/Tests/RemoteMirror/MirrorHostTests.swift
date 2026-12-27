@@ -290,6 +290,122 @@ struct MirrorHostTests {
     #expect(source.input.isEmpty)
   }
 
+  @Test(.timeLimit(.minutes(1))) func rapidTypingDoesNotPostponeTheNextFrame() async throws {
+    let source = Source()
+    let clock = TestClock()
+    let host = MirrorHost(
+      source: source, defaults: .mirrorTests, enabled: true, clock: clock,
+      loadIdentity: { Self.identity }, saveIdentity: { _ in })
+    host.address = "127.0.0.1"
+    host.port = String(try MirrorTestPort.unusedPort())
+    defer { host.stop() }
+    try await MirrorTestPort.startHost(host)
+    let port = try #require(UInt16(host.port))
+    let peer = try await Peer(port: port, key: host.pairingKey)
+    defer { peer.connection.close() }
+    var messages = peer.messages.makeAsyncIterator()
+    peer.connection.send(.subscribe(.init(paneID: source.id, representation: .terminal, intent: .ifFree)))
+    let lease = try #require(await messages.next()?.subscriptionID)
+    let baseline = try #require(await messages.next()?.sequence)
+    peer.connection.send(.acknowledge(.init(sequence: baseline, subscriptionID: lease)))
+    for letter in ["a", "b"] {
+      peer.connection.send(.input(.init(bytes: Data(letter.utf8), subscriptionID: lease)))
+      // An ordered list reply confirms the Host received the preceding key.
+      peer.connection.send(.list)
+      #expect(await messages.next()?.kind == .panes)
+      if letter == "a" { await clock.advance(by: .milliseconds(20)) }
+    }
+    source.frameBytes = Data("ab".utf8)
+    await clock.advance(by: .milliseconds(13))
+    peer.connection.send(.list)
+    let update = try #require(await messages.next())
+    #expect(update.frame?.bytes == source.frameBytes)
+    #expect(update.sequence == baseline + 1)
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)), arguments: ["observe", "scroll", "takeover", "local", "stop", "lost", "reader", "stale"])
+  func sizeFollowsOnlyTheCurrentTerminalLease(exit: String) async throws {
+    let source = Source()
+    source.supportsTerminalSize = true
+    let suite = TestDefaultsSuite()
+    defer { suite.remove() }
+    let host = MirrorHost(
+      source: source, defaults: suite.defaults, enabled: true,
+      loadIdentity: { Self.identity }, saveIdentity: { _ in })
+    host.address = "127.0.0.1"
+    host.port = String(try MirrorTestPort.unusedPort())
+    defer { host.stop() }
+    try await MirrorTestPort.startHost(host)
+    let port = try #require(UInt16(host.port))
+    let first = try await Peer(port: port, key: host.pairingKey)
+    defer { first.connection.close() }
+    var messages = first.messages.makeAsyncIterator()
+    first.connection.send(.list)
+    #expect(await messages.next()?.capabilities?.contains(MirrorTerminalSize.capability) == true)
+    first.connection.send(.subscribe(.init(paneID: source.id, representation: .terminal, intent: .ifFree)))
+    let lease = try #require(await messages.next()?.subscriptionID)
+    let baseline = try #require(await messages.next())
+    #expect(baseline.frame?.columns == 80)
+    let invalid = MirrorTerminalSize(subscriptionID: lease, requestID: UUID(), grid: .init(columns: 50, rows: 0))
+    first.connection.send(.terminalSize(invalid))
+    #expect(await messages.next()?.kind == .failure)
+    #expect(source.sizeChanges.isEmpty)
+    let grid = MirrorGrid(columns: 42, rows: 12)
+    let request = MirrorTerminalSize(subscriptionID: lease, requestID: UUID(), grid: grid)
+    first.connection.send(.terminalSize(request))
+    first.connection.send(.acknowledge(.init(sequence: try #require(baseline.sequence), subscriptionID: lease)))
+    let resized = try #require(await messages.next())
+    #expect(resized.frame?.columns == grid.columns)
+    #expect(resized.frame?.rows == grid.rows)
+    let receipt = try #require(await messages.next())
+    #expect(receipt.kind == .terminalSizeResult)
+    #expect(receipt.sequence == resized.sequence)
+    #expect(host.controlledGrids[source.id] == grid)
+    first.connection.send(.terminalSize(request))
+    #expect(await messages.next()?.sequence == receipt.sequence)
+    #expect(source.sizeChanges == [grid])
+    first.connection.send(.acknowledge(.init(sequence: try #require(resized.sequence), subscriptionID: lease)))
+    switch exit {
+    case "observe", "scroll":
+      let scrollID = UUID()
+      if exit == "scroll" {
+        first.connection.send(.scroll(.init(requestID: scrollID, direction: .upward, subscriptionID: lease)))
+      }
+      first.connection.send(.terminalSize(.init(subscriptionID: lease, requestID: UUID(), grid: nil)))
+      let restored = try #require(await messages.next())
+      #expect(restored.frame?.columns == 80)
+      if exit == "scroll" {
+        let scroll = try #require(await messages.next())
+        #expect(scroll.kind == .scrollResult && scroll.scrollRequestID == scrollID)
+        #expect(scroll.sequence == restored.sequence)
+      }
+      #expect(await messages.next()?.kind == .terminalSizeResult)
+    case "reader":
+      first.connection.send(.subscribe(.init(paneID: source.id, representation: .text, intent: .ifFree)))
+      #expect(await messages.next()?.kind == .subscribed)
+      #expect(await messages.next()?.kind == .textFrame)
+    case "takeover":
+      let second = try await Peer(port: port, key: host.pairingKey)
+      defer { second.connection.close() }
+      var next = second.messages.makeAsyncIterator()
+      second.connection.send(.subscribe(.init(paneID: source.id, representation: .terminal, intent: .takeover)))
+      #expect(await next.next()?.kind == .subscribed)
+      #expect(await next.next()?.frame?.columns == 80)
+      #expect(await messages.next()?.reason == .takenOver)
+    case "local": host.disconnect(subscriptionID: lease)
+    case "stop": host.stop()
+    case "stale":
+      first.connection.send(.terminalSize(.init(subscriptionID: UUID(), requestID: UUID(), grid: grid)))
+      #expect(await messages.next() == nil)
+    default: first.connection.close()
+    }
+    // A disconnected peer's close callback runs asynchronously.
+    while source.controlled != nil && !Task.isCancelled { await Task.yield() }
+    #expect(source.sizeChanges == [grid, nil])
+    #expect(host.controlledGrids.isEmpty)
+  }
+
   @Test(.timeLimit(.minutes(1))) func failedTakeoverCaptureKeepsExistingOwner() async throws {
     let source = Source()
     source.textUnavailable = true
@@ -892,6 +1008,14 @@ struct MirrorHostTests {
   }
 
   @MainActor private final class Source: MirrorPaneSource {
+    var supportsTerminalSize = false
+    var controlled: MirrorGrid?
+    var sizeChanges: [MirrorGrid?] = []
+    func setTerminalSize(_ grid: MirrorGrid?, in pane: UUID) throws {
+      #expect(pane == id)
+      controlled = grid
+      sizeChanges.append(grid)
+    }
     let id = UUID()
     let otherID = UUID()
     var includesOtherPane = false
@@ -933,7 +1057,8 @@ struct MirrorHostTests {
         throw MirrorPaneSourceError.captureChanged
       }
       return MirrorFrame(
-        columns: 80, rows: 24, bytes: frameBytes, viewportText: viewportText, scrollBounds: scrollBounds)
+        columns: controlled?.columns ?? 80, rows: controlled?.rows ?? 24,
+        bytes: frameBytes, viewportText: viewportText, scrollBounds: scrollBounds)
     }
     func write(_ bytes: Data, to id: UUID) throws { input.append(bytes) }
     var supportsBoundedHistory: Bool { true }

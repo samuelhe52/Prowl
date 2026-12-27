@@ -7,6 +7,9 @@ struct ContentView: View {
   @State private var hosts = MirrorHostStore()
   @State private var sessions = MirrorHostSessions()
   #if DEBUG
+    // A VT frame completes asynchronously. Reopening a fixture session from
+    // body would subscribe again on every invalidation (including menus).
+    @State private var paneFixture = MirrorUIFixture.paneFixture()
     @State private var hostsFixture = MirrorUIFixture.hostsFixture()
   #endif
 
@@ -16,7 +19,7 @@ struct ContentView: View {
         NavigationStack { LaunchFixtureView() }
       } else if let hostsFixture {
         MirrorAppRoot(hosts: hostsFixture.store, sessions: hostsFixture.sessions)
-      } else if let fixture = MirrorUIFixture.paneFixture() {
+      } else if let fixture = paneFixture {
         NavigationStack { PaneView(session: fixture.session, pane: fixture.pane, host: nil) }
           .environment(sessions)
       } else {

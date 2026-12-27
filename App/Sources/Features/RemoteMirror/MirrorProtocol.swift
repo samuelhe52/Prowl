@@ -99,6 +99,7 @@ nonisolated enum MirrorMessage: Codable, Sendable {
     var platform: String?
   }
   enum Kind: String, Codable {
+    case terminalSize, terminalSizeResult
     case challenge, authenticate, pair, paired, authenticated, list, panes, subscribe, subscribed,
       frame, textFrame, viewport, acknowledge, input, history, historyPage, failure, ping, pong, ended,
       refresh, scroll, scrollResult, scrollState, command, commandResult, commandReceipt,
@@ -199,6 +200,8 @@ nonisolated enum MirrorMessage: Codable, Sendable {
     var sequence: UInt64
     var subscriptionID: UUID
   }
+  case terminalSize(MirrorTerminalSize)
+  case terminalSizeResult(MirrorTerminalSizeResult)
   case input(InputPayload)
   struct InputPayload: Codable, Sendable {
     var bytes: Data
@@ -284,6 +287,8 @@ nonisolated enum MirrorMessage: Codable, Sendable {
     case .textFrame: .textFrame
     case .viewport: .viewport
     case .acknowledge: .acknowledge
+    case .terminalSize: .terminalSize
+    case .terminalSizeResult: .terminalSizeResult
     case .input: .input
     case .scroll: .scroll
     case .scrollResult: .scrollResult
@@ -358,6 +363,8 @@ nonisolated enum MirrorMessage: Codable, Sendable {
     case .textFrame(let payload): payload.subscriptionID
     case .viewport(let payload): payload.subscriptionID
     case .acknowledge(let payload): payload.subscriptionID
+    case .terminalSize(let payload): payload.subscriptionID
+    case .terminalSizeResult(let payload): payload.subscriptionID
     case .input(let payload): payload.subscriptionID
     case .scroll(let payload): payload.subscriptionID
     case .scrollResult(let payload): payload.subscriptionID
@@ -386,6 +393,7 @@ nonisolated enum MirrorMessage: Codable, Sendable {
     case .textFrame(let payload): payload.sequence
     case .viewport(let payload): payload.sequence
     case .acknowledge(let payload): payload.sequence
+    case .terminalSizeResult(let payload): payload.sequence
     case .scrollResult(let payload): payload.sequence
     case .scrollState(let payload): payload.sequence
     case .conversationSnapshot(let payload): payload.sequence
