@@ -54,7 +54,7 @@ The slices form one stack (#1045 → #1051, then S6).
 
 ## Open questions
 
-- **Terminal rendering** (research on 2026-11-06):
+- **Terminal rendering** (research on 2026-11-06). [104](../104-mirror-ios-terminal/001-action.md) resolves the grid question and implements the interactive terminal.
   - Upstream Ghostty 1.4 dropped full libghostty on iOS. libghostty-vt is supported there.
   - The recommended path is libghostty-vt from the Mac fork's commit, with an own CoreText row renderer. Keys would be encoded with its key encoder.
   - Fallbacks are libghostty-spm, for a quick spike only, and SwiftTerm, which has a fidelity risk.
